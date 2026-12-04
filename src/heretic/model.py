@@ -174,6 +174,25 @@ def _collapse_flattened_residual_streams(
     )
 
 
+def _last_position(tensor: Tensor, prompt_count: int) -> Tensor:
+    """
+    Extract the values at the last position of each prompt.
+
+    Module inputs/outputs normally have shape (prompt, position, component).
+    Some MoE implementations (e.g. Qwen3.5 MoE and Qwen4 MoE) flatten prompts
+    and positions into a single dimension before invoking their expert MLPs,
+    giving shape (prompt * position, component), so the prompt dimension
+    has to be restored first.
+    """
+    if tensor.dim() == 2:
+        assert tensor.shape[0] % prompt_count == 0, (
+            f"Cannot split {tensor.shape[0]} rows into {prompt_count} prompts"
+        )
+        tensor = tensor.unflatten(0, (prompt_count, -1))
+
+    return tensor[:, -1, :]
+
+
 # Some chat templates (e.g. gpt-oss) insert the current date into the prompt,
 # which makes the residuals, and therefore the modified model, depend on the day
 # Heretic is run. Rendering templates with a fixed date keeps results reproducible.
@@ -916,12 +935,11 @@ class Model:
                 # Each module should be invoked at most once per inference step.
                 assert module_index not in module_io[layer_index][component]
 
-                # inputs[0] and outputs have shape (prompt, position, component),
-                # so this extracts the input/output at the end of each prompt.
+                # This extracts the input/output at the end of each prompt.
                 # Move to CPU to decouple from device assignments, which can
                 # change between model reloads in multi-GPU configurations.
-                input = inputs[0][:, -1, :].detach().clone().cpu()
-                output = outputs[:, -1, :].detach().clone().cpu()
+                input = _last_position(inputs[0], len(prompts)).detach().clone().cpu()
+                output = _last_position(outputs, len(prompts)).detach().clone().cpu()
 
                 # The modules associated with a component (e.g. expert MLPs)
                 # are not necessarily invoked in order, nor are all of them
