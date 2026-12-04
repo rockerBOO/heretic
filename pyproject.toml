@@ -27,7 +27,8 @@ dependencies = [
     "accelerate~=1.15",
     "bitsandbytes~=0.50",
     "datasets~=5.0",
-    "huggingface-hub~=1.33",
+    "huggingface-hub~=1.33; python_version < '3.11'",
+    "huggingface-hub~=2.4; python_version >= '3.11'",
     "immutabledict~=4.3",
     "ipython~=8.39",
     "langdetect~=1.0",
@@ -44,7 +45,9 @@ dependencies = [
     "torch",  # version deliberately unspecified
     "torchvision",  # version deliberately unspecified
     "tqdm~=4.70",
-    "transformers[kernels]~=5.18",
+    # Transformers 5.26 (required for Qwen4 MoE) dropped support for Python 3.10.
+    "transformers[kernels]~=5.18,<5.26; python_version < '3.11'",
+    "transformers[kernels]~=5.26; python_version >= '3.11'",
 ]
 
 [dependency-groups]
@@ -77,6 +80,10 @@ ignore = [
 
 [tool.uv]
 exclude-newer = "7 days"
+# Qwen4 MoE support landed in Transformers 5.26.0, which (along with the kernels
+# release it requires) is still inside the cooldown window.
+# Remove these exceptions once the releases are older than 7 days.
+exclude-newer-package = { transformers = "2026-12-05T00:00:00Z", kernels = "2026-12-05T00:00:00Z" }
 
 [tool.uv.sources]
 torch = { index = "pytorch" }

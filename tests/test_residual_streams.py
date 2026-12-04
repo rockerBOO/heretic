@@ -8,7 +8,7 @@ from typing import cast
 import torch
 from torch import FloatTensor
 
-from heretic.model import _collapse_flattened_residual_streams
+from heretic.model import _collapse_flattened_residual_streams, _last_position
 
 
 class FlattenedResidualStreamTests(unittest.TestCase):
@@ -54,6 +54,20 @@ class FlattenedResidualStreamTests(unittest.TestCase):
         collapsed = _collapse_flattened_residual_streams(hidden_states, config)
 
         self.assertIs(collapsed, hidden_states)
+
+
+class LastPositionTests(unittest.TestCase):
+    def test_extracts_last_position(self) -> None:
+        tensor = torch.randn(3, 5, 4)
+
+        self.assertTrue(torch.equal(_last_position(tensor, 3), tensor[:, -1, :]))
+
+    def test_restores_flattened_prompt_dimension(self) -> None:
+        tensor = torch.randn(3, 5, 4)
+
+        self.assertTrue(
+            torch.equal(_last_position(tensor.view(-1, 4), 3), tensor[:, -1, :])
+        )
 
 
 if __name__ == "__main__":

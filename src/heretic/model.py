@@ -27,6 +27,10 @@ from transformers import (
 from transformers.generation import (
     GenerateDecoderOnlyOutput,
 )
+from transformers.models.auto.processing_auto import (
+    PROCESSOR_MAPPING_NAMES,
+    processor_class_from_name,
+)
 
 from .config import QuantizationMethod, Settings
 from .system import empty_cache
@@ -42,6 +46,83 @@ def get_model_class(
         return AutoModelForImageTextToText
     else:
         return AutoModelForCausalLM
+
+
+# Some repositories (e.g. Qwen4) ship a root tokenizer that requires remote code
+# and has no Jinja chat template, and provide a conventional Transformers
+# tokenizer (with a chat template) in this subfolder instead.
+TOKENIZER_COMPAT_SUBFOLDER = "tokenizer-compat"
+
+
+def load_tokenizer(
+    model: str,
+    **kwargs: Any,
+) -> tuple[PreTrainedTokenizerBase, bool]:
+    """
+    Loads the tokenizer for the given model.
+
+    Returns the tokenizer, and whether it was loaded from the compatibility
+    subfolder rather than from the repository root.
+    """
+    tokenizer = None
+    root_error = None
+
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(model, **kwargs)
+    except Exception as error:
+        root_error = error
+
+    # Heretic renders prompts with the chat template and then tokenizes them,
+    # so a root tokenizer without a chat template is not sufficient either.
+    if tokenizer is None or tokenizer.chat_template is None:
+        try:
+            compat_tokenizer = AutoTokenizer.from_pretrained(
+                model,
+                subfolder=TOKENIZER_COMPAT_SUBFOLDER,
+                **kwargs,
+            )
+        except Exception:
+            compat_tokenizer = None
+
+        if compat_tokenizer is not None and compat_tokenizer.chat_template is not None:
+            # PreTrainedTokenizerBase is the "base class for all tokenizer backends"
+            # according to the documentation.
+            return cast(PreTrainedTokenizerBase, compat_tokenizer), True
+
+    if tokenizer is None:
+        assert root_error is not None
+        raise root_error
+
+    return cast(PreTrainedTokenizerBase, tokenizer), False
+
+
+def load_processor(
+    model: str,
+    tokenizer: PreTrainedTokenizerBase,
+    uses_compat_tokenizer: bool,
+    **kwargs: Any,
+) -> ProcessorMixin:
+    if uses_compat_tokenizer:
+        # The repository's own processor is tied to its root tokenizer, which we
+        # couldn't use. Combine the built-in processor class for this architecture
+        # with the tokenizer we actually loaded instead.
+        model_type = PretrainedConfig.get_config_dict(model, **kwargs)[0].get(
+            "model_type"
+        )
+        processor_class_name = PROCESSOR_MAPPING_NAMES.get(model_type)
+        processor_class = (
+            processor_class_from_name(processor_class_name)
+            if processor_class_name is not None
+            else None
+        )
+        if processor_class is not None:
+            return processor_class.from_pretrained(
+                model,
+                tokenizer=tokenizer,
+                **kwargs,
+            )
+
+    return AutoProcessor.from_pretrained(model, **kwargs)
 
 
 def check_model_resident(model: PreTrainedModel | PeftModel) -> None:
@@ -91,6 +172,25 @@ def _collapse_flattened_residual_streams(
         h.unflatten(-1, (streams, hidden_size)).mean(-2) if h.shape[-1] == width else h
         for h in hidden_states
     )
+
+
+def _last_position(tensor: Tensor, prompt_count: int) -> Tensor:
+    """
+    Extract the values at the last position of each prompt.
+
+    Module inputs/outputs normally have shape (prompt, position, component).
+    Some MoE implementations (e.g. Qwen3.5 MoE and Qwen4 MoE) flatten prompts
+    and positions into a single dimension before invoking their expert MLPs,
+    giving shape (prompt * position, component), so the prompt dimension
+    has to be restored first.
+    """
+    if tensor.dim() == 2:
+        assert tensor.shape[0] % prompt_count == 0, (
+            f"Cannot split {tensor.shape[0]} rows into {prompt_count} prompts"
+        )
+        tensor = tensor.unflatten(0, (prompt_count, -1))
+
+    return tensor[:, -1, :]
 
 
 # Some chat templates (e.g. gpt-oss) insert the current date into the prompt,
@@ -152,21 +252,23 @@ class Model:
         print()
         print(f"Loading model [bold]{settings.model}[/]...")
 
-        # PreTrainedTokenizerBase is the "base class for all tokenizer backends"
-        # according to the documentation.
-        self.tokenizer = cast(
-            PreTrainedTokenizerBase,
-            AutoTokenizer.from_pretrained(
-                settings.model,
-                **self.revision_kwargs,
-            ),
+        self.tokenizer, uses_compat_tokenizer = load_tokenizer(
+            settings.model,
+            **self.revision_kwargs,
         )
+
+        if uses_compat_tokenizer:
+            print(
+                f"* Using the tokenizer from the [bold]{TOKENIZER_COMPAT_SUBFOLDER}[/] subfolder"
+            )
 
         # Multimodal models have a processor we'll want to save.
         self.processor = None
         if get_model_class(settings.model) == AutoModelForImageTextToText:
-            self.processor = AutoProcessor.from_pretrained(
+            self.processor = load_processor(
                 settings.model,
+                self.tokenizer,
+                uses_compat_tokenizer,
                 **self.revision_kwargs,
             )
 
@@ -833,12 +935,11 @@ class Model:
                 # Each module should be invoked at most once per inference step.
                 assert module_index not in module_io[layer_index][component]
 
-                # inputs[0] and outputs have shape (prompt, position, component),
-                # so this extracts the input/output at the end of each prompt.
+                # This extracts the input/output at the end of each prompt.
                 # Move to CPU to decouple from device assignments, which can
                 # change between model reloads in multi-GPU configurations.
-                input = inputs[0][:, -1, :].detach().clone().cpu()
-                output = outputs[:, -1, :].detach().clone().cpu()
+                input = _last_position(inputs[0], len(prompts)).detach().clone().cpu()
+                output = _last_position(outputs, len(prompts)).detach().clone().cpu()
 
                 # The modules associated with a component (e.g. expert MLPs)
                 # are not necessarily invoked in order, nor are all of them
