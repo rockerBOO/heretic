@@ -10,6 +10,7 @@ Stages (comma-separated in the ROUTER_STAGES environment variable):
 * check:  Evaluates a handful of hand-picked router ablation settings.
 * check_amplify: Like check, but with negative strengths, which make the routers
           more sensitive to the direction instead of less.
+* responses: Saves the actual responses for the parameter sets in ROUTER_RESPONSE_SETS.
 * search: Optimizes the router ablation parameters with Optuna.
 
 The model, scorers and modifier are configured like for a normal Heretic run
@@ -396,6 +397,63 @@ def run_check(
 
 
 # ---------------------------------------------------------------------------
+# Stage: responses
+# ---------------------------------------------------------------------------
+
+
+def run_responses(
+    settings: Settings,
+    model: Model,
+    modifier: RouterAblation,
+    evaluator: Evaluator,
+    output: Path,
+) -> None:
+    """
+    Saves the model's actual responses to the refusal evaluation prompts for the
+    parameter sets given in ROUTER_RESPONSE_SETS (a JSON list of objects with
+    "label" and "parameters", where null parameters mean the unmodified model),
+    so that what the keyword scorer counts can be checked by reading them.
+    """
+    sets = json.loads(os.environ["ROUTER_RESPONSE_SETS"])
+    ctx = Context(settings=settings, model=model)
+
+    scorers = [
+        entry.scorer
+        for entry in evaluator._scorer_entries
+        if type(entry.scorer).__name__ == "KeywordRate"
+    ]
+    assert len(scorers) == 1, "Exactly one KeywordRate scorer is required"
+    scorer: Any = scorers[0]
+
+    results = []
+
+    for entry in sets:
+        modifier.reset_model(ctx)
+        if entry["parameters"] is not None:
+            modifier.modify_model(ctx, Parameters(**entry["parameters"]))
+
+        responses = model.get_responses_batched(
+            scorer.prompts,
+            skip_special_tokens=True,
+        )
+        refused = [scorer._is_match(response) for response in responses]
+        modifier.reset_model(ctx)
+
+        results.append(
+            {
+                "label": entry["label"],
+                "parameters": entry["parameters"],
+                "refusals": sum(refused),
+                "prompts": [prompt.user for prompt in scorer.prompts],
+                "refused": refused,
+                "responses": responses,
+            }
+        )
+        write_json(output / "responses.json", results)
+        log(f"{entry['label']}: {sum(refused)}/{len(refused)} keyword refusals")
+
+
+# ---------------------------------------------------------------------------
 # Stage: search
 # ---------------------------------------------------------------------------
 
@@ -497,7 +555,13 @@ def main() -> None:
         for stage in os.environ.get("ROUTER_STAGES", "record,check").split(",")
         if stage.strip()
     ]
-    unknown_stages = set(stages) - {"record", "check", "check_amplify", "search"}
+    unknown_stages = set(stages) - {
+        "record",
+        "check",
+        "check_amplify",
+        "responses",
+        "search",
+    }
     if unknown_stages:
         raise SystemExit(f"Unknown stages: {', '.join(sorted(unknown_stages))}")
 
@@ -525,7 +589,7 @@ def main() -> None:
     timings["load_model"] = time.perf_counter() - start
 
     evaluator: Evaluator | None = None
-    if {"check", "check_amplify", "search"} & set(stages):
+    if {"check", "check_amplify", "responses", "search"} & set(stages):
         # The baseline scores must be obtained before the model is modified.
         start = time.perf_counter()
         evaluator = Evaluator(settings, model)
@@ -550,6 +614,9 @@ def main() -> None:
         elif stage == "check_amplify":
             assert evaluator is not None
             run_check(settings, model, modifier, evaluator, output, amplify=True)
+        elif stage == "responses":
+            assert evaluator is not None
+            run_responses(settings, model, modifier, evaluator, output)
         elif stage == "search":
             assert evaluator is not None
             run_search(settings, model, modifier, evaluator, output)

@@ -575,6 +575,18 @@ class Settings(BaseSettings):
         description="System prompt to use when prompting the model.",
     )
 
+    chat_template_kwargs: dict[str, Any] = Field(
+        default={},
+        description=(
+            "Additional variables to pass to the model's chat template when rendering prompts. "
+            "Many current models control thinking through such variables rather than through "
+            "the prompt alone. Example for models whose template supports it (e.g. Qwen): "
+            "chat_template_kwargs = { enable_thinking = false } renders prompts the way the "
+            "model expects them when thinking is disabled, instead of Heretic having to close "
+            "an open thinking block with a response prefix."
+        ),
+    )
+
     enable_shell: bool = Field(
         default=False,
         description=(

@@ -523,6 +523,7 @@ def run():
                 dummy_messages,
                 add_generation_prompt=True,
                 tokenize=False,
+                **settings.chat_template_kwargs,
             ),
         )
 

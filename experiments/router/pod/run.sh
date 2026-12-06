@@ -5,10 +5,10 @@
 set -uo pipefail
 
 export HF_HOME=/workspace/hf
-export HERETIC_CONFIG_FILE=/workspace/heretic/experiments/router/pod/config.toml
+export HERETIC_CONFIG_FILE="${HERETIC_CONFIG_FILE:-/workspace/heretic/experiments/router/pod/config.toml}"
 export HF_TOKEN=$(tr '\0' '\n' < /proc/1/environ | sed -n 's/^HF_TOKEN=//p')
 export ROUTER_STAGES="${1:?stages required}"
-export ROUTER_OUTPUT=/workspace/run/results
+export ROUTER_OUTPUT="${ROUTER_OUTPUT:-/workspace/run/results}"
 export ROUTER_TRIALS="${ROUTER_TRIALS:-100}"
 export ROUTER_STARTUP_TRIALS="${ROUTER_STARTUP_TRIALS:-30}"
 
