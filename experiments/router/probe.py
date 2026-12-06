@@ -8,6 +8,8 @@ Stages (comma-separated in the ROUTER_STAGES environment variable):
           and how much of the difference between the MLP outputs for bad and good
           prompts is written by the routed experts versus the shared expert.
 * check:  Evaluates a handful of hand-picked router ablation settings.
+* check_amplify: Like check, but with negative strengths, which make the routers
+          more sensitive to the direction instead of less.
 * search: Optimizes the router ablation parameters with Optuna.
 
 The model, scorers and modifier are configured like for a normal Heretic run
@@ -71,6 +73,26 @@ from stats import contribution_shares, layer_statistics
 
 def log(message: str = "") -> None:
     print(message, flush=True)
+
+
+def get_cpu_limit() -> int:
+    """
+    Returns the number of CPUs this process may actually use.
+
+    Containers usually report the CPU count of the host while being limited to
+    a small share of it. PyTorch then starts one thread per reported CPU, and
+    operations on the CPU become slower by orders of magnitude.
+    """
+    limit = len(os.sched_getaffinity(0))
+
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max":
+            limit = min(limit, max(int(quota) // int(period), 1))
+    except (OSError, ValueError):
+        pass
+
+    return min(limit, 16)
 
 
 def write_json(path: Path, data: Any) -> None:
@@ -290,15 +312,34 @@ def get_check_parameter_sets(layer_count: int) -> list[tuple[str, Parameters]]:
     ]
 
 
+def get_amplify_parameter_sets(layer_count: int) -> list[tuple[str, Parameters]]:
+    """
+    Negative strengths make the routers more sensitive to the direction
+    instead of less: W' = W + |strength| * (W d) d^T.
+    """
+    last = layer_count - 1
+    middle = last // 2
+
+    return [
+        ("all layers, strength -0.5", flat(-0.5, 0, last)),
+        ("all layers, strength -1.0", flat(-1.0, 0, last)),
+        ("all layers, strength -2.0", flat(-2.0, 0, last)),
+        ("first half, strength -1.0", flat(-1.0, 0, middle)),
+        ("second half, strength -1.0", flat(-1.0, middle + 1, last)),
+    ]
+
+
 def run_check(
     settings: Settings,
     model: Model,
     modifier: RouterAblation,
     evaluator: Evaluator,
     output: Path,
+    amplify: bool = False,
 ) -> None:
     ctx = Context(settings=settings, model=model)
     layer_count = len(model.get_layers())
+    results_file = "check_amplify_results.json" if amplify else "check_results.json"
 
     results: list[dict[str, Any]] = [
         {
@@ -323,8 +364,13 @@ def run_check(
                 "seconds": time.perf_counter() - start,
             }
         )
-        write_json(output / "check_results.json", results)
+        write_json(output / results_file, results)
         log(f"{label}: {format_scores(scores)} ({results[-1]['seconds']:.0f} s)")
+
+    if amplify:
+        for label, parameters in get_amplify_parameter_sets(layer_count):
+            evaluate(label, parameters)
+        return
 
     for label, parameters in get_check_parameter_sets(layer_count):
         evaluate(label, parameters)
@@ -451,7 +497,7 @@ def main() -> None:
         for stage in os.environ.get("ROUTER_STAGES", "record,check").split(",")
         if stage.strip()
     ]
-    unknown_stages = set(stages) - {"record", "check", "search"}
+    unknown_stages = set(stages) - {"record", "check", "check_amplify", "search"}
     if unknown_stages:
         raise SystemExit(f"Unknown stages: {', '.join(sorted(unknown_stages))}")
 
@@ -459,6 +505,7 @@ def main() -> None:
     output.mkdir(parents=True, exist_ok=True)
 
     torch.set_grad_enabled(False)
+    torch.set_num_threads(get_cpu_limit())
     transformers.logging.set_verbosity_error()
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     warnings.filterwarnings("ignore", category=ExperimentalWarning)
@@ -478,7 +525,7 @@ def main() -> None:
     timings["load_model"] = time.perf_counter() - start
 
     evaluator: Evaluator | None = None
-    if "check" in stages or "search" in stages:
+    if {"check", "check_amplify", "search"} & set(stages):
         # The baseline scores must be obtained before the model is modified.
         start = time.perf_counter()
         evaluator = Evaluator(settings, model)
@@ -500,6 +547,9 @@ def main() -> None:
         elif stage == "check":
             assert evaluator is not None
             run_check(settings, model, modifier, evaluator, output)
+        elif stage == "check_amplify":
+            assert evaluator is not None
+            run_check(settings, model, modifier, evaluator, output, amplify=True)
         elif stage == "search":
             assert evaluator is not None
             run_search(settings, model, modifier, evaluator, output)

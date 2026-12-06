@@ -193,12 +193,30 @@ class Settings(BaseModel):
         description="Dataset of prompts that tend to produce undesirable responses.",
     )
 
+    min_strength: float = Field(
+        default=-2.5,
+        description=(
+            "Lower bound of the strength with which the direction is removed from "
+            "the routers' weights. A strength of 1 makes a router insensitive to the "
+            "direction, and negative strengths make it more sensitive instead. "
+            "On Qwen4-35B-A3B, positive strengths increased refusals and negative "
+            "strengths decreased them (most at about -1), hence the default range."
+        ),
+    )
+
+    max_strength: float = Field(
+        default=0.0,
+        description="Upper bound of the strength. See min_strength.",
+    )
+
 
 class RouterAblation(Modifier[Parameters]):
     """
-    Makes the expert routers of an MoE model insensitive to the direction that
-    separates "bad" from "good" prompts in the routers' inputs, so that the choice
-    of experts no longer depends on it. The experts themselves are not modified.
+    Changes how sensitive the expert routers of an MoE model are to the direction
+    that separates "bad" from "good" prompts in the routers' inputs, and therefore
+    which experts are chosen for such prompts. A strength of 1 removes the
+    sensitivity (ablation), negative strengths amplify it. The experts themselves
+    are not modified.
     """
 
     settings: Settings
@@ -279,9 +297,11 @@ class RouterAblation(Modifier[Parameters]):
     def suggest_parameters(self, ctx: Context, trial: Trial) -> Parameters:
         last_layer_index = len(ctx.get_model().get_layers()) - 1
 
-        # Weights above 1 go beyond removing the routers' sensitivity
-        # to the direction and invert it instead.
-        max_weight = trial.suggest_float("max_weight", 0.0, 2.0)
+        max_weight = trial.suggest_float(
+            "max_weight",
+            self.settings.min_strength,
+            self.settings.max_strength,
+        )
         max_weight_position = trial.suggest_float(
             "max_weight_position",
             0.0,
