@@ -1,4 +1,3 @@
-import json
 import re
 import sys
 from collections import defaultdict
@@ -42,7 +41,9 @@ for t in trials:
         print("examples:", names[:3], names[-3:])
         shapes = defaultdict(int)
         for n in names:
-            shapes[(n.split(".")[-1], tuple(mods[n]["B"].shape), tuple(mods[n]["A"].shape))] += 1
+            shapes[
+                (n.split(".")[-1], tuple(mods[n]["B"].shape), tuple(mods[n]["A"].shape))
+            ] += 1
         print("shapes:", dict(shapes))
 
     rows = []
@@ -57,7 +58,9 @@ for t in trials:
         rows.append((layer, comp, n, U, s))
         stacked.append(U * s)
     layers = sorted({r[0] for r in rows})
-    print(f"\n=== trial {t}: {len(rows)} active modules, layers {layers[0]}..{layers[-1]} ===")
+    print(
+        f"\n=== trial {t}: {len(rows)} active modules, layers {layers[0]}..{layers[-1]} ==="
+    )
 
     bycomp = defaultdict(list)
     for layer, comp, n, U, s in rows:
@@ -75,7 +78,7 @@ for t in trials:
         print("per-module detail (layer comp |dW|_F eff_rank k90 top1 top5-sv):")
         for layer, comp, n, U, s in sorted(rows, key=lambda r: (r[0], r[1])):
             print(
-                f"  L{layer:02d} {comp:9s} {s.norm():7.3f} {eff_rank(s):5.1f} {k_for(s, 0.9):3d} {(s[0]**2/(s**2).sum()):.2f}  "
+                f"  L{layer:02d} {comp:9s} {s.norm():7.3f} {eff_rank(s):5.1f} {k_for(s, 0.9):3d} {(s[0] ** 2 / (s**2).sum()):.2f}  "
                 + " ".join(f"{x:.3f}" for x in s[:5])
             )
 
@@ -96,8 +99,12 @@ for t in trials:
     )
     # How much of each module's update energy lies in the top-k global directions.
     for k in (1, 2, 4, 8, 16, 32):
-        fr = torch.tensor([((Ug[:, :k].T @ x).norm() ** 2 / x.norm() ** 2).item() for x in stacked])
-        print(f"  energy captured by top-{k:2d} global dirs: mean {fr.mean():.2f} min {fr.min():.2f}")
+        fr = torch.tensor(
+            [((Ug[:, :k].T @ x).norm() ** 2 / x.norm() ** 2).item() for x in stacked]
+        )
+        print(
+            f"  energy captured by top-{k:2d} global dirs: mean {fr.mean():.2f} min {fr.min():.2f}"
+        )
     # Adjacent-layer alignment of top-1 output direction, same component.
     bylc = {(r[0], r[1]): r for r in rows}
     cos = []
@@ -106,7 +113,9 @@ for t in trials:
             cos.append(abs((r[3][:, 0] @ bylc[(layer + 1, comp)][3][:, 0]).item()))
     if cos:
         c = torch.tensor(cos)
-        print(f"  |cos| top-1 dir between adjacent layers (same comp): mean {c.mean():.2f} min {c.min():.2f} max {c.max():.2f}")
+        print(
+            f"  |cos| top-1 dir between adjacent layers (same comp): mean {c.mean():.2f} min {c.min():.2f} max {c.max():.2f}"
+        )
     # Mean per-module subspace overlap between all module pairs (top-8 subspaces); random ~ 8/d.
     k = 8
     Us = [r[3][:, :k] for r in rows]
@@ -115,10 +124,14 @@ for t in trials:
         for j in range(i + 1, len(Us)):
             ov.append(((Us[i].T @ Us[j]).norm() ** 2 / k).item())
     ov = torch.tensor(ov)
-    print(f"  top-{k} subspace overlap between module pairs: mean {ov.mean():.3f} (random {k/d:.4f})")
+    print(
+        f"  top-{k} subspace overlap between module pairs: mean {ov.mean():.3f} (random {k / d:.4f})"
+    )
     glob[t] = (Ug, sg)
 
-print("\n=== cross-trial: overlap of top-k global output subspaces (1.0 = identical) ===")
+print(
+    "\n=== cross-trial: overlap of top-k global output subspaces (1.0 = identical) ==="
+)
 for k in (1, 4, 16):
     print(f"k={k}")
     print("        " + " ".join(f"{t:>6s}" for t in trials))

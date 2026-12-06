@@ -1,5 +1,6 @@
 """Compare each module's ARA update with the projection form -lambda * u u^T W,
 reading only the needed base tensors from the Hub via range requests."""
+
 import json
 import re
 import struct
@@ -47,9 +48,13 @@ for k, v in sd.items():
     m = re.match(r"(.*)\.lora_([AB])\.weight$", k)
     mods.setdefault(m.group(1), {})[m.group(2)] = v.double()
 
-print("layer comp       |dW|/|W|  cos(v1,W^Tu1)  lambda1  projfit  rownorm_drift  cos(u1,prev_u1)")
+print(
+    "layer comp       |dW|/|W|  cos(v1,W^Tu1)  lambda1  projfit  rownorm_drift  cos(u1,prev_u1)"
+)
 prev = {}
-for n in sorted(mods, key=lambda s: (int(re.search(r"layers\.(\d+)\.", s).group(1)), s)):
+for n in sorted(
+    mods, key=lambda s: (int(re.search(r"layers\.(\d+)\.", s).group(1)), s)
+):
     B, A = mods[n]["B"], mods[n]["A"]
     if B.abs().max() == 0 or A.abs().max() == 0:
         continue
@@ -80,5 +85,5 @@ for n in sorted(mods, key=lambda s: (int(re.search(r"layers\.(\d+)\.", s).group(
     pc = abs((prev[comp] @ u1).item()) if comp in prev else float("nan")
     prev[comp] = u1
     print(
-        f"L{layer:02d} {comp:9s} {dW.norm()/W.norm():8.3f} {cos:13.3f} {lam:8.3f} {projfit:8.3f} {drift:13.3f} {pc:15.3f}"
+        f"L{layer:02d} {comp:9s} {dW.norm() / W.norm():8.3f} {cos:13.3f} {lam:8.3f} {projfit:8.3f} {drift:13.3f} {pc:15.3f}"
     )
