@@ -44,7 +44,10 @@ def complete(url: str, prompt: str, scales: list[float]) -> str:
         "temperature": 0,
         "seed": 0,
         # Heretic evaluates with thinking skipped (response prefix "</think>").
+        # Qwen4's template rejects enable_thinking=false unless the reasoning
+        # effort is "off" as well, whatever the server was started with.
         "chat_template_kwargs": {"enable_thinking": False},
+        "reasoning_effort": "off",
         "lora": [{"id": index, "scale": scale} for index, scale in enumerate(scales)],
     }
     request = urllib.request.Request(
