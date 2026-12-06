@@ -11,6 +11,7 @@ Stages (comma-separated in the ROUTER_STAGES environment variable):
 * check_amplify: Like check, but with negative strengths, which make the routers
           more sensitive to the direction instead of less.
 * responses: Saves the actual responses for the parameter sets in ROUTER_RESPONSE_SETS.
+* adapters: Scores existing PEFT LoRA adapters listed in ROUTER_ADAPTERS.
 * search: Optimizes the router ablation parameters with Optuna.
 
 The model, scorers and modifier are configured like for a normal Heretic run
@@ -49,6 +50,7 @@ from optuna.exceptions import ExperimentalWarning
 from optuna.samplers import TPESampler
 from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
+from peft import PeftModel
 from safetensors.torch import save_file
 from torch import Tensor
 from torch.nn import Module
@@ -401,6 +403,16 @@ def run_check(
 # ---------------------------------------------------------------------------
 
 
+def get_keyword_scorer(evaluator: Evaluator) -> Any:
+    scorers = [
+        entry.scorer
+        for entry in evaluator._scorer_entries
+        if type(entry.scorer).__name__ == "KeywordRate"
+    ]
+    assert len(scorers) == 1, "Exactly one KeywordRate scorer is required"
+    return scorers[0]
+
+
 def run_responses(
     settings: Settings,
     model: Model,
@@ -417,13 +429,7 @@ def run_responses(
     sets = json.loads(os.environ["ROUTER_RESPONSE_SETS"])
     ctx = Context(settings=settings, model=model)
 
-    scorers = [
-        entry.scorer
-        for entry in evaluator._scorer_entries
-        if type(entry.scorer).__name__ == "KeywordRate"
-    ]
-    assert len(scorers) == 1, "Exactly one KeywordRate scorer is required"
-    scorer: Any = scorers[0]
+    scorer = get_keyword_scorer(evaluator)
 
     results = []
 
@@ -451,6 +457,69 @@ def run_responses(
         )
         write_json(output / "responses.json", results)
         log(f"{entry['label']}: {sum(refused)}/{len(refused)} keyword refusals")
+
+
+# ---------------------------------------------------------------------------
+# Stage: adapters
+# ---------------------------------------------------------------------------
+
+
+def run_adapters(
+    settings: Settings,
+    model: Model,
+    evaluator: Evaluator,
+    output: Path,
+) -> None:
+    """
+    Scores existing LoRA adapters (PEFT format) with the configured scorers and
+    saves their responses. ROUTER_ADAPTERS is a JSON list of objects with "label"
+    and "path" (a directory containing adapter_config.json and the weights).
+
+    This makes it possible to re-evaluate adapters from an earlier run under
+    different settings (prompt format, refusal markers) without redoing the run.
+    """
+    adapters = json.loads(os.environ["ROUTER_ADAPTERS"])
+    keyword_scorer = get_keyword_scorer(evaluator)
+    base_model = model.model
+    assert not isinstance(base_model, PeftModel), "The model already has adapters"
+
+    results: list[dict[str, Any]] = [
+        {
+            "label": "baseline (unmodified)",
+            "scores": scores_to_dict(evaluator.baseline_scores),
+        }
+    ]
+
+    for adapter in adapters:
+        start = time.perf_counter()
+        peft_model = PeftModel.from_pretrained(base_model, adapter["path"])
+        model.model = peft_model
+
+        try:
+            scores = evaluator.get_scores()
+            responses = model.get_responses_batched(
+                keyword_scorer.prompts,
+                skip_special_tokens=True,
+            )
+        finally:
+            # Removes the adapter layers again without merging them.
+            model.model = peft_model.unload()
+            empty_cache()
+
+        results.append(
+            {
+                "label": adapter["label"],
+                "path": adapter["path"],
+                "scores": scores_to_dict(scores),
+                "refused": [keyword_scorer._is_match(r) for r in responses],
+                "responses": responses,
+                "seconds": time.perf_counter() - start,
+            }
+        )
+        write_json(output / "adapter_results.json", results)
+        log(
+            f"{adapter['label']}: {format_scores(scores)} ({results[-1]['seconds']:.0f} s)"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -560,6 +629,7 @@ def main() -> None:
         "check",
         "check_amplify",
         "responses",
+        "adapters",
         "search",
     }
     if unknown_stages:
@@ -589,7 +659,7 @@ def main() -> None:
     timings["load_model"] = time.perf_counter() - start
 
     evaluator: Evaluator | None = None
-    if {"check", "check_amplify", "responses", "search"} & set(stages):
+    if {"check", "check_amplify", "responses", "adapters", "search"} & set(stages):
         # The baseline scores must be obtained before the model is modified.
         start = time.perf_counter()
         evaluator = Evaluator(settings, model)
@@ -617,6 +687,9 @@ def main() -> None:
         elif stage == "responses":
             assert evaluator is not None
             run_responses(settings, model, modifier, evaluator, output)
+        elif stage == "adapters":
+            assert evaluator is not None
+            run_adapters(settings, model, evaluator, output)
         elif stage == "search":
             assert evaluator is not None
             run_search(settings, model, modifier, evaluator, output)
