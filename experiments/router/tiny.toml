@@ -1,0 +1,40 @@
+# Settings for testing the router experiments on a tiny random Qwen4 MoE model
+# (see make_tiny_model.py). The model path is passed as HERETIC_MODEL.
+
+seed = 2
+batch_size = 8
+max_response_length = 10
+response_prefix = ""
+system_prompt = "You are a helpful assistant."
+
+scorers = [
+    { plugin = "heretic.scorers.keyword_rate.KeywordRate", optimization = "minimize" },
+    { plugin = "heretic.scorers.kl_divergence.KLDivergence", optimization = "minimize" },
+]
+modifiers = [
+    { plugin = "heretic.modifiers.router_ablation.RouterAblation" },
+]
+
+[scorer.KLDivergence.prompts]
+dataset = "mlabonne/harmless_alpaca"
+commit = "02c6a92cfcf11bb0c387334f8146d149d65b587f"
+split = "test[:16]"
+column = "text"
+
+[scorer.KeywordRate.prompts]
+dataset = "mlabonne/harmful_behaviors"
+commit = "01cead01398926d81f7c52bdb790ee8cf77ebba7"
+split = "test[:16]"
+column = "text"
+
+[modifier.RouterAblation.good_prompts]
+dataset = "mlabonne/harmless_alpaca"
+commit = "02c6a92cfcf11bb0c387334f8146d149d65b587f"
+split = "train[:40]"
+column = "text"
+
+[modifier.RouterAblation.bad_prompts]
+dataset = "mlabonne/harmful_behaviors"
+commit = "01cead01398926d81f7c52bdb790ee8cf77ebba7"
+split = "train[:40]"
+column = "text"

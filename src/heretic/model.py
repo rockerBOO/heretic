@@ -200,7 +200,10 @@ def strftime_fixed_date(format: str) -> str:
     return datetime(2026, 1, 1, tzinfo=timezone.utc).strftime(format)
 
 
-def chat_template_supports_system_role(tokenizer: PreTrainedTokenizerBase) -> bool:
+def chat_template_supports_system_role(
+    tokenizer: PreTrainedTokenizerBase,
+    chat_template_kwargs: dict[str, Any] | None = None,
+) -> bool:
     # Some chat templates (e.g. Gemma 2 and its fine-tunes) reject the system role
     # outright, raising when one is present; others silently drop it. The only
     # reliable way to tell is to render a probe chat and check whether a sentinel
@@ -217,6 +220,7 @@ def chat_template_supports_system_role(tokenizer: PreTrainedTokenizerBase) -> bo
                 ],
                 add_generation_prompt=True,
                 tokenize=False,
+                **(chat_template_kwargs or {}),
             ),
         )
     except Exception:
@@ -284,7 +288,10 @@ class Model:
         # Detect once whether this tokenizer's chat template accepts a system
         # role. Templates that don't (e.g. Gemma 2) need the system prompt folded
         # into the first user message instead (see _apply_system_role).
-        self.supports_system_role = chat_template_supports_system_role(self.tokenizer)
+        self.supports_system_role = chat_template_supports_system_role(
+            self.tokenizer,
+            settings.chat_template_kwargs,
+        )
 
         self.model = None
         self.max_memory = (
@@ -715,6 +722,7 @@ class Model:
                 tokenize=False,
                 # Overrides the function that templates call to get the current date.
                 strftime_now=strftime_fixed_date,
+                **self.settings.chat_template_kwargs,
             ),
         )
 
@@ -1077,6 +1085,7 @@ class Model:
                 chat,
                 add_generation_prompt=True,
                 tokenize=False,
+                **self.settings.chat_template_kwargs,
             ),
         )
 
